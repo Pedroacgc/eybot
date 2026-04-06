@@ -1,61 +1,90 @@
-const express = require("express");
+const express = require('express');
+const dotenv = require('dotenv');
+const { getChatGPTResponse } = require('./src/openaiService');
+const { sendWhatsAppMessage } = require('./src/whatsappService');
+
+dotenv.config();
+
 const app = express();
-const port = process.env.PORT || 3001;
+app.use(express.json());
 
-app.get("/", (req, res) => res.type('html').send(html));
+const PORT = process.env.PORT || 3000;
+const VERIFY_TOKEN = process.env.VERIFY_TOKEN;
 
-const server = app.listen(port, () => console.log(`Example app listening on port ${port}!`));
+// Verifica si la API está viva
+app.get('/', (req, res) => {
+  res.send('WhatsApp ChatGPT Bot is running!');
+});
 
-server.keepAliveTimeout = 120 * 1000;
-server.headersTimeout = 120 * 1000;
+// Endpoint GET para la verificación de Webhooks de Meta
+app.get('/webhook', (req, res) => {
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
 
-const html = `
-<!DOCTYPE html>
-<html>
-  <head>
-    <title>Hello from Render!</title>
-    <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.5.1/dist/confetti.browser.min.js"></script>
-    <script>
-      setTimeout(() => {
-        confetti({
-          particleCount: 100,
-          spread: 70,
-          origin: { y: 0.6 },
-          disableForReducedMotion: true
-        });
-      }, 500);
-    </script>
-    <style>
-      @import url("https://p.typekit.net/p.css?s=1&k=vnd5zic&ht=tk&f=39475.39476.39477.39478.39479.39480.39481.39482&a=18673890&app=typekit&e=css");
-      @font-face {
-        font-family: "neo-sans";
-        src: url("https://use.typekit.net/af/00ac0a/00000000000000003b9b2033/27/l?primer=7cdcb44be4a7db8877ffa5c0007b8dd865b3bbc383831fe2ea177f62257a9191&fvd=n7&v=3") format("woff2"), url("https://use.typekit.net/af/00ac0a/00000000000000003b9b2033/27/d?primer=7cdcb44be4a7db8877ffa5c0007b8dd865b3bbc383831fe2ea177f62257a9191&fvd=n7&v=3") format("woff"), url("https://use.typekit.net/af/00ac0a/00000000000000003b9b2033/27/a?primer=7cdcb44be4a7db8877ffa5c0007b8dd865b3bbc383831fe2ea177f62257a9191&fvd=n7&v=3") format("opentype");
-        font-style: normal;
-        font-weight: 700;
+  if (mode && token) {
+    if (mode === 'subscribe' && token === VERIFY_TOKEN) {
+      console.log('WEBHOOK VERIFICADO CORRECTAMENTE');
+      res.status(200).send(challenge);
+    } else {
+      res.sendStatus(403);
+    }
+  } else {
+    res.sendStatus(400);
+  }
+});
+
+// Endpoint POST para recibir mensajes de WhatsApp entrantes
+app.post('/webhook', async (req, res) => {
+  try {
+    const body = req.body;
+
+    // Verificar que viene de WhatsApp API
+    if (body.object) {
+      if (
+        body.entry &&
+        body.entry[0].changes &&
+        body.entry[0].changes[0] &&
+        body.entry[0].changes[0].value.messages &&
+        body.entry[0].changes[0].value.messages[0]
+      ) {
+        let phoneNumber = body.entry[0].changes[0].value.contacts[0].wa_id;
+        let messageType = body.entry[0].changes[0].value.messages[0].type;
+
+        // Solo respondemos a mensajes de texto en esta demo
+        if (messageType === 'text') {
+          let userMessage = body.entry[0].changes[0].value.messages[0].text.body;
+          console.log(`Mensaje entrante de ${phoneNumber}: ${userMessage}`);
+
+          // Mandar rápidamente el status 200 a Meta
+          res.sendStatus(200);
+
+          // Obtener respuesta de ChatGPT
+          const chatGPTReply = await getChatGPTResponse(userMessage, phoneNumber);
+          console.log(`Respuesta de ChatGPT: ${chatGPTReply}`);
+
+          // Enviar respuesta vía WhatsApp
+          await sendWhatsAppMessage(phoneNumber, chatGPTReply);
+          console.log('Mensaje enviado a WhatsApp con éxito.');
+
+        } else {
+          res.sendStatus(200);
+        }
+      } else {
+        res.sendStatus(200);
       }
-      html {
-        font-family: neo-sans;
-        font-weight: 700;
-        font-size: calc(62rem / 16);
-      }
-      body {
-        background: white;
-      }
-      section {
-        border-radius: 1em;
-        padding: 1em;
-        position: absolute;
-        top: 50%;
-        left: 50%;
-        margin-right: -50%;
-        transform: translate(-50%, -50%);
-      }
-    </style>
-  </head>
-  <body>
-    <section>
-      Hello from Render!
-    </section>
-  </body>
-</html>
-`
+    } else {
+      res.sendStatus(404);
+    }
+  } catch (error) {
+    console.error('Error procesando webhook entrante:', error);
+    if (!res.headersSent) {
+      res.sendStatus(500);
+    }
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`Servidor iniciado en puerto ${PORT}`);
+  console.log('Esperando eventos de webhook...');
+});
